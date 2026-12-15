@@ -25,13 +25,13 @@ pub fn start_inference() -> anyhow::Result<std::sync::Arc<crate::synthesis::Infe
     )?))
 }
 
-pub fn open_studio(path: Option<std::path::PathBuf>, cx: &mut App) -> anyhow::Result<()> {
+fn window_options(cx: &App) -> anyhow::Result<WindowOptions> {
     let placement = placement::restore(cx);
-    let options = WindowOptions {
+    Ok(WindowOptions {
         window_bounds: placement.map(|(bounds, _)| bounds).or_else(|| {
             cx.windows()
                 .is_empty()
-                .then(|| WindowBounds::centered(size(px(960.), px(700.)), cx))
+                .then(|| WindowBounds::centered(None, size(px(960.), px(700.)), cx))
         }),
         display_id: placement.map(|(_, display)| display),
         window_min_size: Some(size(px(600.), px(500.))),
@@ -53,8 +53,16 @@ pub fn open_studio(path: Option<std::path::PathBuf>, cx: &mut App) -> anyhow::Re
         },
         app_owns_titlebar_drag: !cfg!(target_os = "macos"),
         ..Default::default()
+    })
+}
+
+/// The window opens asynchronously. Dropping the returned task cancels it.
+pub fn open_studio(path: Option<std::path::PathBuf>, cx: &mut App) -> Task<anyhow::Result<()>> {
+    let options = match window_options(cx) {
+        Ok(options) => options,
+        Err(error) => return Task::ready(Err(error)),
     };
-    gpui_kit::open_window(options, cx, move |window, cx| {
+    let window = gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title("irodoru");
         let inference = cx.global::<SharedInference>().0.clone();
         let studio = cx.new(|cx| {
@@ -63,29 +71,42 @@ pub fn open_studio(path: Option<std::path::PathBuf>, cx: &mut App) -> anyhow::Re
         });
         cx.subscribe(&studio, |studio, request, cx| match request {
             WindowRequest::New => {
-                if let Err(error) = open_studio(None, cx) {
-                    studio.update(cx, |studio, cx| studio.report_error(error.to_string(), cx));
-                }
+                let opened = open_studio(None, cx);
+                let studio = studio.downgrade();
+                cx.spawn(async move |cx| {
+                    if let Err(error) = opened.await {
+                        let _ = studio
+                            .update(cx, |studio, cx| studio.report_error(error.to_string(), cx));
+                    }
+                })
+                .detach();
             }
         })
         .detach();
         studio
-    })?;
-    cx.activate(true);
-    Ok(())
+    });
+    cx.spawn(async move |cx| {
+        window.await?;
+        cx.update(|cx| cx.activate(true));
+        Ok(())
+    })
 }
 pub fn open_projects(paths: Vec<std::path::PathBuf>, cx: &mut App) {
-    let mut seen = std::collections::HashSet::new();
-    for path in paths {
-        if !seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())) {
-            continue;
+    cx.spawn(async move |cx| {
+        let mut seen = std::collections::HashSet::new();
+        for path in paths {
+            if !seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())) {
+                continue;
+            }
+            // OS requests get independent windows. Existing editors, synthesis jobs and
+            // failed saves stay intact; WindowProject still prevents two writers for one archive.
+            // Wait for each window: placement cascades from the ones that are already open.
+            if let Err(error) = cx.update(|cx| open_studio(Some(path), cx)).await {
+                show_error(error);
+            }
         }
-        // OS requests get independent windows. Existing editors, synthesis jobs and
-        // failed saves stay intact; WindowProject still prevents two writers for one archive.
-        if let Err(error) = open_studio(Some(path), cx) {
-            show_error(error);
-        }
-    }
+    })
+    .detach();
 }
 
 pub fn show_error(error: anyhow::Error) {
