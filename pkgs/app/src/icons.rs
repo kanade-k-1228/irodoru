@@ -15,7 +15,11 @@ pub fn import_icon(path: &Path) -> Result<String> {
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
     {
-        let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default())?;
+        let tree = resvg::usvg::Tree::from_data(
+            &bytes,
+            &resvg::usvg::Options::default(),
+            &resvg::usvg::Resolvers::default(),
+        )?;
         let size = tree.size();
         let scale = 128.0 / size.width().min(size.height());
         let mut pixmap = resvg::tiny_skia::Pixmap::new(128, 128).context("画像を読み込めません")?;

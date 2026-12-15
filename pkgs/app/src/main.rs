@@ -148,11 +148,14 @@ fn main() {
         }]);
         let paths = std::mem::take(&mut *pending.borrow_mut());
         if paths.is_empty() {
-            if let Err(error) = open_studio(None, cx) {
-                show_error(error);
-                cx.quit();
-                return;
-            }
+            let opened = open_studio(None, cx);
+            cx.spawn(async move |cx| {
+                if let Err(error) = opened.await {
+                    show_error(error);
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         } else {
             open_projects(paths, cx);
         }
